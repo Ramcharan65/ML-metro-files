@@ -1,0 +1,7 @@
+# large local data and generated caches
+/datasets/*.csv
+metropt_work/
+**/metropt_work/
+**/sacg_cache/
+__pycache__/
+*.py[cod]
