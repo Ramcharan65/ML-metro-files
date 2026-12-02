@@ -16,7 +16,7 @@ import numpy as np, pandas as pd
 # =====================================================================================================================
 # CONFIGURATION  -  only DATA_DIR needs to point at the folder that holds the three raw MetroPT csv files.
 # =====================================================================================================================
-DATA_DIR = Path(os.environ.get("METROPT_DIR", str(Path(__file__).resolve().parent.parent / "datasets")))   # default: <repo>/datasets (override with METROPT_DIR)
+DATA_DIR = Path(r"C:\Users\ramch\Downloads\ML metro files\datasets")
 CACHE_DIR = Path(os.environ.get("METROPT_WORK", str(DATA_DIR / "metropt_work"))) / "minutes"   # per-minute summaries are cached here (speeds up re-runs)
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 FILES = {"MetroPT1": "dataset_train.csv", "MetroPT2": "MetroPT2.csv", "MetroPT3": "MetroPT3_documented_failures_removed.csv"}
@@ -370,9 +370,103 @@ def run_failures_removed_test(X0, A8, M, ev, suspect, found):
     print("(4) a rate near the 1% target on healthy data means the detector stays quiet when there is no failure; far above it would mean it fires on normal MetroPT-3 behaviour (dataset shift).")
 
 
+def run_full_healthy_evaluation(X0, A8, M, suspect, alpha=0.01, calibration_fraction=0.20):
+    """
+    Additional full-test healthy evaluation.
+
+    Scores every usable MetroPT-3 minute, then defines eligible healthy minutes as
+    y == 0 and normal == True (the existing 24-hour event buffer and missing-feature
+    filters have already been applied by make_dataset). The earliest fraction of
+    eligible healthy minutes is used ONLY for threshold calibration; later eligible
+    healthy minutes are used for the false-alarm evaluation.
+
+    This is deliberately separate from the original per-event evaluation above.
+    """
+    print("\n" + "=" * 100)
+    print("ADDITIONAL EVALUATION: FULL ELIGIBLE HEALTHY METROPT-3 TEST PERIOD")
+    print("=" * 100)
+
+    X96m = make_systems(X0, A8, M, suspect)
+    tr = np.where(M.ds.isin(TRAIN_DS).values)[0]
+    te = np.where((M.ds == "MetroPT3").values)[0]
+    if len(te) == 0:
+        print("No usable MetroPT-3 test minutes found.")
+        return
+
+    # Train only on MetroPT-1 + MetroPT-2; score every usable MetroPT-3 minute.
+    p = train_scores(X96m, M, tr, te)
+    G = M.iloc[te].copy().sort_values("ts")
+    G["p"] = p[np.argsort(M.iloc[te]["ts"].values)]
+    G["s"] = smooth5(G, "p")
+
+    # These are the healthy records under the script's documented labeling rule:
+    # outside every failure +/- 24-hour buffer, with all required features present.
+    healthy = G[(G["y"] == 0) & G["normal"].astype(bool) & G["s"].notna()].copy()
+    residual_failure = int((G["y"] == 1).sum())
+    n_healthy = len(healthy)
+    n_cal = int(np.floor(n_healthy * calibration_fraction))
+
+    if n_cal < 100 or n_cal >= n_healthy:
+        print(f"Not enough eligible healthy minutes for a separate calibration/evaluation split: {n_healthy:,} healthy minutes; {n_cal:,} calibration minutes.")
+        return
+
+    # Chronological holdout: earliest healthy minutes calibrate the threshold;
+    # all later eligible healthy minutes are evaluated.
+    healthy = healthy.sort_values("ts")
+    calibration = healthy.iloc[:n_cal].copy()
+    evaluation = healthy.iloc[n_cal:].copy()
+    threshold = float(np.quantile(calibration["s"].values, 1.0 - alpha))
+    evaluation["alarm"] = evaluation["s"] > threshold
+
+    n_eval = len(evaluation)
+    false_alarms = int(evaluation["alarm"].sum())
+    true_negatives = n_eval - false_alarms
+    far = 100.0 * false_alarms / max(n_eval, 1)
+    specificity = 100.0 * true_negatives / max(n_eval, 1)
+
+    print(f"Total usable MetroPT-3 test minutes       : {len(G):,}")
+    print(f"Residual minutes inside documented events: {residual_failure:,}")
+    print(f"Eligible healthy minutes (after existing filters): {n_healthy:,}")
+    print(f"Healthy minutes used for threshold calibration ({calibration_fraction:.0%}): {len(calibration):,}")
+    print(f"Healthy minutes evaluated (remaining {1-calibration_fraction:.0%}): {n_eval:,}")
+    print(f"Calibration threshold (score, alpha={alpha:.1%}): {threshold:.8f}")
+    print(f"False-alarm minutes                     : {false_alarms:,}")
+    print(f"True-negative minutes                   : {true_negatives:,}")
+    print(f"Full-period healthy false-alarm rate    : {far:.2f}%")
+    print(f"Healthy specificity                     : {specificity:.2f}%")
+
+    # Save an auditable summary and the individual evaluated healthy-minute scores.
+    summary = {
+        "test_dataset": "MetroPT3",
+        "usable_test_minutes": int(len(G)),
+        "residual_documented_failure_minutes": residual_failure,
+        "eligible_healthy_minutes": int(n_healthy),
+        "calibration_healthy_minutes": int(len(calibration)),
+        "evaluated_healthy_minutes": int(n_eval),
+        "alpha_target": float(alpha),
+        "calibration_fraction": float(calibration_fraction),
+        "score_threshold": threshold,
+        "false_alarm_minutes": false_alarms,
+        "true_negative_minutes": int(true_negatives),
+        "false_alarm_rate_percent": far,
+        "healthy_specificity_percent": specificity,
+    }
+    pd.DataFrame([summary]).to_csv(DATA_DIR / "metropt3_full_healthy_eval_summary.csv", index=False)
+    evaluation[["ts", "s", "alarm"]].rename(columns={"s": "smoothed_score"}).to_csv(
+        DATA_DIR / "metropt3_full_healthy_eval_predictions.csv", index=False
+    )
+    print("Saved: metropt3_full_healthy_eval_summary.csv")
+    print("Saved: metropt3_full_healthy_eval_predictions.csv")
+    print("Note: calibration minutes are not counted in the false-alarm denominator; the evaluation is chronological and uses only later healthy minutes.")
+    print("Note: 'healthy' means eligible under the script's documented-event +/-24-hour exclusion rule, not independently verified fault-free operation.")
+    print("=" * 100)
+
+
 def main():
     T0 = time.time(); ev = load_events(); X0, M = make_dataset(ev); A8 = suspicious_block(M); suspect, found = suspect_rows(M)
-    run_failures_removed_test(X0, A8, M, ev, suspect, found); print(f"\nTotal run time: {time.time()-T0:.0f} s")
+    run_failures_removed_test(X0, A8, M, ev, suspect, found)
+    run_full_healthy_evaluation(X0, A8, M, suspect, alpha=0.01, calibration_fraction=0.20)
+    print(f"\nTotal run time: {time.time()-T0:.0f} s")
 
 
 if __name__ == "__main__":

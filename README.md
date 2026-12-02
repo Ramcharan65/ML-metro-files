@@ -25,7 +25,7 @@ ML-metro-files/
 ├── .gitignore
 ├── codes/
 │   ├── train_two_test_third.py
-│   └── train_two_test_failures_removed.py
+│   └── train_two_test_third_failure_removed.py
 └── datasets/                         # Local data; the csv files are NOT stored in Git (see datasets/README.md)
     ├── README.md
     ├── dataset_train.csv
@@ -114,7 +114,7 @@ In each round, the held-out dataset is excluded from **Logistic Regression model
 
 ## Experiment 8 — Test on MetroPT-3 with documented failures removed
 
-**Script:** `codes/train_two_test_failures_removed.py`
+**Script:** `codes/train_two_test_third_failure_removed.py`
 
 This follow-up experiment trains on **MetroPT-1 + MetroPT-2** and tests **only** on `MetroPT3_documented_failures_removed.csv`.
 
@@ -191,7 +191,7 @@ python .\codes\train_two_test_third.py
 ### Run the additional experiment
 
 ```powershell
-python .\codes\train_two_test_failures_removed.py
+python .\codes\train_two_test_third_failure_removed.py
 ```
 
 The scripts print their results to the terminal. Cached per-minute summaries and SACG scan results are generated automatically in the chosen work directory and can speed up subsequent runs.
